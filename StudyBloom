@@ -1,0 +1,1572 @@
+# StudyBloom — Aplikasi Manajemen Tugas 
+
+import customtkinter as ctk
+from datetime import datetime, timedelta
+import uuid
+from abc import ABC, abstractmethod
+import json
+import csv
+from pathlib import Path
+
+ctk.set_appearance_mode("light")
+ctk.set_default_color_theme("blue")
+
+# ============================================================
+# CUSTOM EXCEPTIONS
+# ============================================================
+
+class StudyBloomError(Exception):
+    """Base exception untuk seluruh error aplikasi StudyBloom"""
+    pass
+
+class InvalidProgressError(StudyBloomError):
+    """Error jika nilai progress tidak valid (bukan 0-100)"""
+    pass
+
+class InvalidDifficultyError(StudyBloomError):
+    """Error jika tingkat kesulitan tidak valid (bukan 1-5)"""
+    pass
+
+class DataPersistenceError(StudyBloomError):
+    """Error ketika proses simpan / load data gagal"""
+    pass
+
+# ============================================================
+# MODELS (OOP) 
+# ============================================================
+
+# PARENT CLASS (Abstract Base Class)
+class Entity(ABC):
+    """
+    Abstract parent class untuk semua entity.
+    Mendemonstrasikan INHERITANCE dan POLYMORPHISM.
+    """
+    def __init__(self):
+        # ENCAPSULATION: Protected attributes (dapat diakses oleh child class)
+        self._id = str(uuid.uuid4())
+        self._created_at = datetime.now()
+    
+    # Getter methods (ENCAPSULATION)
+    def get_id(self):
+        return self._id
+    
+    def get_created_time(self):
+        return self._created_at
+    
+    # POLYMORPHISM: Abstract method yang harus di-override oleh child class
+    @abstractmethod
+    def summary(self):
+        """Return summary string of the entity"""
+        pass
+    
+    # POLYMORPHISM: Method yang bisa di-override
+    def __str__(self):
+        """Representasi string default object"""
+        return f"{self.__class__.__name__}({self._id[:8]}...)"
+    
+    # POLYMORPHISM: Method yang bisa di-override
+    def get_info(self):
+        """Informasi umum entity dalam bentuk dictionary"""
+        return {
+            'id': self._id,
+            'type': self.__class__.__name__,
+            'created_at': self._created_at.strftime("%Y-%m-%d %H:%M:%S")
+        }
+    
+    # POLYMORPHISM: Method untuk serialization
+    def to_dict(self):
+        """Konversi entity ke dictionary (untuk JSON)"""
+        return self.get_info()
+
+
+# CHILD CLASS 1: Course
+class Course(Entity):
+    """
+    Course class - inherit dari Entity.
+    Mendemonstrasikan INHERITANCE dan ENCAPSULATION.
+    """
+    def __init__(self, name, lecturer):
+        super().__init__()  # INHERITANCE: Memanggil constructor parent
+        # ENCAPSULATION: Private attributes
+        self.__name = name
+        self.__lecturer = lecturer
+        self.__assignments = []
+    
+    # ENCAPSULATION: Getter methods
+    def get_name(self):
+        return self.__name
+    
+    def get_lecturer(self):
+        return self.__lecturer
+    
+    def get_assignments(self):
+        return list(self.__assignments)
+    
+    # ENCAPSULATION: Setter method
+    def add_assignment(self, aid):
+        self.__assignments.append(aid)
+    
+    # POLYMORPHISM: Override abstract method
+    def summary(self):
+        """Override dari parent class"""
+        return f"Course: {self.__name} (Lecturer: {self.__lecturer}, {len(self.__assignments)} assignments)"
+    
+    # POLYMORPHISM: Override __str__ method
+    def __str__(self):
+        return f"Course[{self.__name}] by {self.__lecturer}"
+    
+    # POLYMORPHISM: Override get_info method
+    def get_info(self):
+        """Override untuk menambahkan info spesifik Course"""
+        base_info = super().get_info()  # Ambil info dari parent
+        base_info.update({
+            'name': self.__name,
+            'lecturer': self.__lecturer,
+            'assignment_count': len(self.__assignments),
+            'assignments': self.__assignments
+        })
+        return base_info
+    
+    # POLYMORPHISM: Override to_dict for serialization
+    def to_dict(self):
+        """Serialize course data"""
+        return {
+            'id': self._id,
+            'name': self.__name,
+            'lecturer': self.__lecturer,
+            'assignments': self.__assignments,
+            'created_at': self._created_at.isoformat()
+        }
+
+
+# CHILD CLASS 2: Assignment
+class Assignment(Entity):
+    """
+    Assignment class - inherit dari Entity.
+    Mendemonstrasikan INHERITANCE, ENCAPSULATION, dan POLYMORPHISM.
+    """
+    def __init__(self, title, course, deadline, kind="Project", difficulty=2):
+        super().__init__()  # INHERITANCE
+        # ENCAPSULATION: Private attributes
+        self.__title = title
+        self.__course = course
+        self.__deadline = deadline
+        self.__kind = kind
+        self.__difficulty = self._validate_difficulty(difficulty)
+        self.__progress = 0
+        self.__status = "Not Started"
+        self.__notes = []  # Extra feature: notes for assignment
+    
+    # ENCAPSULATION: Private validation method
+    def _validate_difficulty(self, diff):
+        """Validate difficulty level (1-5)"""
+        try:
+            d = int(diff)
+            if not 1 <= d <= 5:
+                raise InvalidDifficultyError(f"Difficulty must be 1-5, got {d}")
+            return d
+        except (ValueError, TypeError):
+            raise InvalidDifficultyError(f"Difficulty must be numeric, got {diff}")
+    
+    # ENCAPSULATION: Getter methods
+    def get_title(self):
+        return self.__title
+    
+    def get_course(self):
+        return self.__course
+    
+    def get_deadline(self):
+        return self.__deadline
+    
+    def get_kind(self):
+        return self.__kind
+    
+    def get_difficulty(self):
+        return self.__difficulty
+    
+    def get_progress(self):
+        return self.__progress
+    
+    def get_status(self):
+        return self.__status
+    
+    def get_notes(self):
+        return list(self.__notes)
+    
+    # ENCAPSULATION: Setter methods dengan validasi dan EXCEPTION HANDLING
+    def set_progress(self, p):
+        """Set progress dengan validasi (0-100)"""
+        try:
+            p = int(p)
+            if not 0 <= p <= 100:
+                raise InvalidProgressError(f"Progress must be 0-100, got {p}")
+            self.__progress = p
+            # Auto-update status berdasarkan progress
+            if p == 0:
+                self.__status = "Not Started"
+            elif p < 100:
+                self.__status = "In Progress"
+            else:
+                self.__status = "Done"
+                self.__progress = 100
+        except ValueError:
+            raise InvalidProgressError(f"Progress must be numeric, got {p}")
+    
+    def set_status(self, s):
+        """Set status dengan update progress otomatis"""
+        if s == "Done":
+            self.__status = "Done"
+            self.__progress = 100
+        elif s == "In Progress":
+            self.__status = "In Progress"
+        else:
+            self.__status = "Not Started"
+            self.__progress = 0
+    
+    # POLYMORPHISM: Method Overloading simulation dengan default parameters
+    def add_note(self, text, priority=1):
+        """Menambahkan catatan ke assignment (Method overloading dengan default parameter)"""
+        note = {
+            'text': text,
+            'priority': priority,
+            'timestamp': datetime.now().isoformat()
+        }
+        self.__notes.append(note)
+    
+    # Helper method
+    def days_left(self):
+        """Menghitung sisa waktu deadline"""
+        delta = self.__deadline - datetime.now()
+        sec = delta.total_seconds()
+        days = int(sec // 86400)
+        hours = int((sec % 86400) // 3600)
+        if sec >= 0:
+            return f"{days}d {hours}h left"
+        return f"Overdue {abs(days)}d {abs(hours)}h"
+    
+    def is_overdue(self):
+        """Mengecek apakah tugas terlambat"""
+        return self.__deadline < datetime.now()
+    
+    # POLYMORPHISM: Override abstract method
+    def summary(self):
+        """Override dari parent class dengan info spesifik Assignment"""
+        return f"Assignment: {self.__title} ({self.__course}) - {self.__status} [{self.__progress}%] - {self.days_left()}"
+    
+    # POLYMORPHISM: Override __str__ method
+    def __str__(self):
+        return f"Assignment[{self.__title}] {self.__progress}% - {self.__status}"
+    
+    # POLYMORPHISM: Override get_info method
+    def get_info(self):
+        """Override untuk menambahkan info spesifik Assignment"""
+        base_info = super().get_info()
+        base_info.update({
+            'title': self.__title,
+            'course': self.__course,
+            'deadline': self.__deadline.strftime("%Y-%m-%d %H:%M"),
+            'kind': self.__kind,
+            'difficulty': self.__difficulty,
+            'progress': self.__progress,
+            'status': self.__status,
+            'days_left': self.days_left(),
+            'is_overdue': self.is_overdue(),
+            'notes': self.__notes
+        })
+        return base_info
+    
+    # POLYMORPHISM: Override to_dict for serialization
+    def to_dict(self):
+        """Serialize assignment data"""
+        return {
+            'id': self._id,
+            'title': self.__title,
+            'course': self.__course,
+            'deadline': self.__deadline.isoformat(),
+            'kind': self.__kind,
+            'difficulty': self.__difficulty,
+            'progress': self.__progress,
+            'status': self.__status,
+            'notes': self.__notes,
+            'created_at': self._created_at.isoformat()
+        }
+
+
+# CHILD CLASS 3: StudyActivity
+class StudyActivity(Entity):
+# Digunakan sebagai activity log / histori aktivitas aplikasi
+    """
+    StudyActivity class - inherit dari Entity.
+    Mendemonstrasikan INHERITANCE dan POLYMORPHISM.
+    """
+    def __init__(self, text, category="general"):
+        super().__init__()  # INHERITANCE
+        # ENCAPSULATION: Private attributes
+        self.__text = text
+        self.__category = category
+    
+    # ENCAPSULATION: Getter methods
+    def get_text(self):
+        return self.__text
+    
+    def get_category(self):
+        return self.__category
+    
+    # POLYMORPHISM: Override abstract method
+    def summary(self):
+        """Override dari parent class dengan format timestamp"""
+        ts = self.get_created_time().strftime("%Y-%m-%d %H:%M")
+        return f"[{ts}] [{self.__category}] {self.__text}"
+    
+    # POLYMORPHISM: Override __str__ method
+    def __str__(self):
+        return f"Activity: {self.__text[:50]}..."
+    
+    # POLYMORPHISM: Override get_info method
+    def get_info(self):
+        """Override untuk menambahkan info spesifik Activity"""
+        base_info = super().get_info()
+        base_info.update({
+            'text': self.__text,
+            'category': self.__category,
+            'formatted': self.summary()
+        })
+        return base_info
+    
+    # POLYMORPHISM: Override to_dict
+    def to_dict(self):
+        """Serialize activity data"""
+        return {
+            'id': self._id,
+            'text': self.__text,
+            'category': self.__category,
+            'created_at': self._created_at.isoformat()
+        }
+
+
+# ============================================================
+# CONTROLLER - Data Management Layer with Persistence
+# ============================================================
+class StudyHubData:
+    """
+    Controller class untuk mengelola semua data.
+    Menerapkan prinsip ENCAPSULATION untuk data management.
+    Dengan fitur DATA PERSISTENCE (save/load).
+    """
+    def __init__(self):
+        self.courses = []
+        self.assignments = []
+        self.activities = []
+        self._course_map = {}
+        self._assign_map = {}
+        self._data_file = "studybloom_data.json"
+    
+    def add_course(self, name, lecturer):
+        c = Course(name, lecturer)
+        self.courses.append(c)
+        self._course_map[c.get_id()] = c
+        self.add_activity(f"Added course '{name}'", "course")
+        return c
+    
+    def add_assignment(self, title, course_name, deadline, kind, diff):
+        try:
+            a = Assignment(title, course_name, deadline, kind, diff)
+            
+            self.assignments.append(a)
+            self._assign_map[a.get_id()] = a
+            
+            for c in self.courses:
+                if c.get_name() == course_name:
+                    c.add_assignment(a.get_id())
+            
+            self.add_activity(f"Added assignment '{title}'", "assignment")
+            return a
+        except (InvalidDifficultyError, InvalidProgressError) as e:
+            self.add_activity(f"Error adding assignment: {str(e)}", "error")
+            raise
+    
+    def add_activity(self, text, category="general"):
+        act = StudyActivity(text, category)
+        self.activities.insert(0, act)
+        return act
+    
+    def update_progress(self, aid, p):
+        if aid in self._assign_map:
+            try:
+                self._assign_map[aid].set_progress(p)
+                self.add_activity(f"Updated progress of '{self._assign_map[aid].get_title()}' to {p}%", "progress")
+            except InvalidProgressError as e:
+                self.add_activity(f"Error updating progress: {str(e)}", "error")
+                raise
+    
+    def set_status(self, aid, s):
+        if aid in self._assign_map:
+            self._assign_map[aid].set_status(s)
+            self.add_activity(f"Marked '{self._assign_map[aid].get_title()}' as {s}", "status")
+    
+    def remove_assignment(self, aid):
+        if aid not in self._assign_map:
+            return
+        title = self._assign_map[aid].get_title()
+        self.assignments = [a for a in self.assignments if a.get_id() != aid]
+        del self._assign_map[aid]
+        for c in self.courses:
+            if aid in c.get_assignments():
+                try:
+                    c.get_assignments().remove(aid)
+                except:
+                    pass
+        self.add_activity(f"Removed assignment '{title}'", "delete")
+    
+    def stats(self):
+        """Get basic statistics"""
+        total = len(self.assignments)
+        done = len([a for a in self.assignments if a.get_status() == "Done"])
+        rate = int(done / total * 100) if total > 0 else 0
+        return len(self.courses), total, done, rate
+    
+    def get_sorted_assignments(self, sort_by='deadline'):
+        """Get assignments sorted by deadline (earliest first)"""
+        if sort_by == 'deadline':
+            return sorted(self.assignments, key=lambda a: a.get_deadline())
+        return self.assignments
+    
+    def get_course_progress(self, course_name):
+        """Calculate completion percentage for a course"""
+        course_assignments = [a for a in self.assignments if a.get_course() == course_name]
+        if not course_assignments:
+            return 0
+        done_count = len([a for a in course_assignments if a.get_status() == "Done"])
+        return int(done_count / len(course_assignments) * 100)
+    
+    def detailed_stats(self):
+        """Get detailed statistics with breakdown"""
+        stats = {
+            'total': len(self.assignments),
+            'by_status': {},
+            'by_difficulty': {},
+            'average_progress': 0,
+            'overdue': 0,
+        }
+        
+        total_progress = 0
+        for a in self.assignments:
+            # Count by status
+            status = a.get_status()
+            stats['by_status'][status] = stats['by_status'].get(status, 0) + 1
+            
+            # Count by difficulty
+            diff = a.get_difficulty()
+            stats['by_difficulty'][diff] = stats['by_difficulty'].get(diff, 0) + 1
+            
+            # Calculate average progress
+            total_progress += a.get_progress()
+            
+            # Check overdue
+            if a.is_overdue() and a.get_status() != "Done":
+                stats['overdue'] += 1
+        
+        if stats['total'] > 0:
+            stats['average_progress'] = int(total_progress / stats['total'])
+        
+        return stats
+    
+    # DATA PERSISTENCE: Save functionality
+    def save_to_file(self, filename=None):
+        """Save all data to JSON file"""
+        if filename is None:
+            filename = self._data_file
+        
+        try:
+            data = {
+                'version': '1.0',
+                'saved_at': datetime.now().isoformat(),
+                'courses': [c.to_dict() for c in self.courses],
+                'assignments': [a.to_dict() for a in self.assignments],
+                'activities': [act.to_dict() for act in self.activities]
+            }
+            
+            with open(filename, 'w', encoding='utf-8') as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
+            
+            self.add_activity(f"Data saved to {filename}", "system")
+            return True
+        except Exception as e:
+            self.add_activity(f"Error saving data: {str(e)}", "error")
+            raise DataPersistenceError(f"Failed to save data: {str(e)}")
+    
+    # DATA PERSISTENCE: Load functionality
+    def load_from_file(self, filename=None):
+        """Load data from JSON file"""
+        if filename is None:
+            filename = self._data_file
+        
+        if not Path(filename).exists():
+            return False
+        
+        try:
+            with open(filename, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            
+            # Clear existing data
+            self.courses = []
+            self.assignments = []
+            self.activities = []
+            self._course_map = {}
+            self._assign_map = {}
+            
+            # Load courses
+            for c_data in data.get('courses', []):
+                c = Course(c_data['name'], c_data['lecturer'])
+                c._id = c_data['id']
+                c._created_at = datetime.fromisoformat(c_data['created_at'])
+                # Restore assignments list
+                c._Course__assignments = c_data.get('assignments', [])
+                self.courses.append(c)
+                self._course_map[c.get_id()] = c
+            
+            # Load assignments
+            for a_data in data.get('assignments', []):
+                deadline = datetime.fromisoformat(a_data['deadline'])
+                
+                a = Assignment(
+                    a_data['title'],
+                    a_data['course'],
+                    deadline,
+                    a_data['kind'],
+                    a_data['difficulty']
+                )
+                
+                a._id = a_data['id']
+                a._created_at = datetime.fromisoformat(a_data['created_at'])
+                a.set_progress(a_data['progress'])
+                # Restore notes
+                a._Assignment__notes = a_data.get('notes', [])
+                
+                self.assignments.append(a)
+                self._assign_map[a.get_id()] = a
+            
+            # Load activities (only keep recent ones to avoid clutter)
+            for act_data in data.get('activities', [])[:50]:  # Keep last 50 activities
+                act = StudyActivity(act_data['text'], act_data.get('category', 'general'))
+                act._id = act_data['id']
+                act._created_at = datetime.fromisoformat(act_data['created_at'])
+                self.activities.append(act)
+            
+            self.add_activity(f"Data loaded from {filename}", "system")
+            return True
+        except Exception as e:
+            self.add_activity(f"Error loading data: {str(e)}", "error")
+            raise DataPersistenceError(f"Failed to load data: {str(e)}")
+    
+    # EXPORT: Export to CSV
+    def export_to_csv(self, filename="assignments_export.csv"):
+        """Export assignments to CSV file"""
+        try:
+            with open(filename, 'w', newline='', encoding='utf-8') as f:
+                writer = csv.writer(f)
+                writer.writerow(['Title', 'Course', 'Deadline', 'Kind', 'Difficulty', 'Progress', 'Status', 'Days Left'])
+                
+                for a in self.assignments:
+                    writer.writerow([
+                        a.get_title(),
+                        a.get_course(),
+                        a.get_deadline().strftime('%Y-%m-%d %H:%M'),
+                        a.get_kind(),
+                        a.get_difficulty(),
+                        f"{a.get_progress()}%",
+                        a.get_status(),
+                        a.days_left()
+                    ])
+            
+            self.add_activity(f"Exported {len(self.assignments)} assignments to {filename}", "export")
+            return True
+        except Exception as e:
+            self.add_activity(f"Error exporting to CSV: {str(e)}", "error")
+            return False
+
+
+# ============================================================
+# GUI APPLICATION 
+# ============================================================
+class StudyBloomApp(ctk.CTk):
+    def __init__(self):
+        super().__init__()
+        self.title("StudyBloom — Your Smart Task Planner")
+        self.geometry("1100x720")
+        self.minsize(800, 600)
+        self.data = StudyHubData()
+        
+        # Try to load existing data
+        try:
+            if self.data.load_from_file():
+                print("✓ Data loaded successfully")
+        except Exception as e:
+            print(f"Note: Could not load previous data ({e})")
+        
+        self._build_header()
+        self._build_top_buttons()
+        self._build_search_and_stats()
+        self._build_content_containers()
+        self.refresh_ui()
+        
+        # Auto-save on window close
+        self.protocol("WM_DELETE_WINDOW", self._on_closing)
+
+    def _on_closing(self):
+        """Handle window closing - auto save data"""
+        try:
+            self.data.save_to_file()
+            print("✓ Data saved successfully")
+        except Exception as e:
+            print(f"Warning: Could not save data ({e})")
+        self.destroy()
+
+    def _build_header(self):
+        header = ctk.CTkFrame(self, height=90, fg_color="#F7F6FF")
+        header.pack(fill="x")
+        header.pack_propagate(False)
+        title = ctk.CTkLabel(header, text="STUDYBLOOM", font=("Poppins", 26, "bold"), text_color="#3b3b3b")
+        title.place(relx=0.5, rely=0.5, anchor="center")
+
+    def _build_top_buttons(self):
+        bar = ctk.CTkFrame(self, fg_color="transparent")
+        bar.pack(fill="x", padx=20, pady=(10, 6))
+        btn_kwargs = dict(corner_radius=10, width=130, height=35)
+        
+        ctk.CTkButton(bar, text="Add Course", fg_color="#FFDDEB", text_color="#222", hover_color="#FFB3D6", 
+                     command=self.popup_add_course, **btn_kwargs).pack(side="left", padx=6)
+        ctk.CTkButton(bar, text="Add Assignment", fg_color="#E6FFF2", text_color="#222", hover_color="#B3FFE0", 
+                     command=self.popup_add_assignment, **btn_kwargs).pack(side="left", padx=6)
+        ctk.CTkButton(bar, text="Add Activity", fg_color="#FFEFD6", text_color="#222", hover_color="#FFD9A3", 
+                     command=self.popup_add_activity, **btn_kwargs).pack(side="left", padx=6)
+        
+        # New buttons for save/load/export
+        ctk.CTkButton(bar, text="💾 Save", fg_color="#D6E8FF", text_color="#222", hover_color="#B3D5FF", 
+                     command=self._handle_save, **btn_kwargs).pack(side="left", padx=6)
+        ctk.CTkButton(bar, text="📊 Export CSV", fg_color="#E8D6FF", text_color="#222", hover_color="#D5B3FF", 
+                     command=self._handle_export, **btn_kwargs).pack(side="left", padx=6)
+
+    def _handle_save(self):
+        """Handle manual save"""
+        try:
+            self.data.save_to_file()
+            self._show_info("Success", "✓ Data saved successfully!")
+        except Exception as e:
+            self._show_info("Error", f"Failed to save: {str(e)}")
+
+    def _handle_export(self):
+        """Handle CSV export"""
+        try:
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            filename = f"studybloom_export_{timestamp}.csv"
+            self.data.export_to_csv(filename)
+            self._show_info("Success", f"✓ Exported to {filename}")
+        except Exception as e:
+            self._show_info("Error", f"Failed to export: {str(e)}")
+
+    def _show_info(self, title, message):
+        """Show info dialog"""
+        t = ctk.CTkToplevel(self)
+        t.title(title)
+        t.geometry("350x150")
+        t.grab_set()
+        ctk.CTkLabel(t, text=message, font=("Poppins", 13), wraplength=300).pack(pady=30)
+        ctk.CTkButton(t, text="OK", command=t.destroy, width=100, height=35).pack()
+
+    def _build_search_and_stats(self):
+        wrap = ctk.CTkFrame(self, fg_color="#FFFFFF")
+        wrap.pack(fill="x", padx=20, pady=(8, 12))
+        wrap.columnconfigure(0, weight=1)
+        wrap.columnconfigure(1, weight=0)
+        
+        # Search frame
+        search_frame = ctk.CTkFrame(wrap, fg_color="transparent")
+        search_frame.grid(row=0, column=0, sticky="ew", padx=(0, 20))
+        search_frame.columnconfigure(0, weight=1)
+        
+        self.search_var = ctk.StringVar()
+        self.search_entry = ctk.CTkEntry(
+            search_frame,
+            textvariable=self.search_var,
+            height=35,
+            fg_color="#FFFFFF",
+            text_color="#000000",
+            border_color="#CCCCCC",
+            border_width=2
+        )
+        self.search_entry.grid(row=0, column=0, sticky="ew", padx=(0,8))
+        self.search_entry.configure(placeholder_text="Search assignments...")
+        
+        ctk.CTkButton(
+            search_frame, 
+            text="Search", 
+            width=90, 
+            height=35,
+            fg_color="#6B9BD1",
+            hover_color="#5585BE",
+            command=self._on_search
+        ).grid(row=0, column=1, padx=4)
+        
+        ctk.CTkButton(
+            search_frame, 
+            text="Clear", 
+            width=90, 
+            height=35,
+            fg_color="#D1D1D1",
+            hover_color="#BBBBBB",
+            text_color="#333333",
+            command=self._on_clear_search
+        ).grid(row=0, column=2, padx=4)
+        
+        # Stats panel
+        stats_wrap = ctk.CTkFrame(wrap, fg_color="transparent")
+        stats_wrap.grid(row=0, column=1, sticky="e")
+        self.stats_panel = ctk.CTkFrame(stats_wrap, fg_color="transparent", width=540, height=80)
+        self.stats_panel.pack_propagate(False)
+        self.stats_panel.pack(side="right")
+        
+        self._stat_labels = []
+        pastel = ["#FFEFF7", "#F0F5FF", "#E9FFF7", "#FFF8E8"]
+        titles = ["Courses", "Assignments", "Completed", "Rate"]
+        for i in range(4):
+            card = ctk.CTkFrame(self.stats_panel, fg_color=pastel[i], corner_radius=10, width=128, height=64)
+            card.pack(side="left", padx=8, pady=6)
+            card.pack_propagate(False)
+            ctk.CTkLabel(card, text=titles[i], font=("Poppins", 10, "bold"), text_color="#444").pack(anchor="w", padx=8, pady=(6,0))
+            lbl = ctk.CTkLabel(card, text="0", font=("Poppins", 14, "bold"), text_color="#222")
+            lbl.pack(anchor="w", padx=8, pady=(0,6))
+            self._stat_labels.append(lbl)
+
+    def _build_content_containers(self):
+        self.main_area = ctk.CTkScrollableFrame(self, fg_color="#FFFFFF")
+        self.main_area.pack(fill="both", expand=True, padx=20, pady=(0,20))
+        
+        self.courses_frame = ctk.CTkScrollableFrame(self.main_area, orientation="horizontal", height=190, fg_color="#FFFFFF")
+        self.courses_frame.pack(fill="x", pady=(6,16))
+        
+        self.assigns_frame = ctk.CTkScrollableFrame(self.main_area, orientation="horizontal", height=400, fg_color="#FFFFFF")
+        self.assigns_frame.pack(fill="x", pady=(6,16))
+        
+        self.activities_frame = ctk.CTkFrame(self.main_area, fg_color="#FFFFFF")
+        self.activities_frame.pack(fill="both", expand=False, pady=(6,10))
+
+    def refresh_ui(self):
+        cs, total, done, rate = self.data.stats()
+        vals = [cs, total, done, f"{rate}%"]
+        for i, lbl in enumerate(self._stat_labels):
+            lbl.configure(text=str(vals[i]))
+        self._clear_frame(self.courses_frame)
+        self._clear_frame(self.assigns_frame)
+        self._clear_frame(self.activities_frame)
+        self._render_courses()
+        self._render_assignments()
+        self._render_activities()
+
+    def _clear_frame(self, frame):
+        for w in frame.winfo_children():
+            w.destroy()
+
+    def _render_courses(self):
+        title = ctk.CTkLabel(self.courses_frame, text="Courses", font=("Poppins", 18, "bold"), text_color="#333")
+        title.pack(anchor="w", padx=6, pady=(6,4))
+        if not self.data.courses:
+            ctk.CTkLabel(self.courses_frame, text="🌸 No courses yet", font=("Poppins", 14), text_color="#888").pack(pady=30)
+            return
+        colors = ["#F3E9FF", "#E6FFF7", "#E8F0FF", "#FFF5F8"]
+        for i, c in enumerate(self.data.courses):
+            card = ctk.CTkFrame(self.courses_frame, fg_color=colors[i % len(colors)], corner_radius=12, width=220, height=150)
+            card.pack(side="left", padx=12, pady=8)
+            card.pack_propagate(False)
+            
+            # Course name
+            ctk.CTkLabel(card, text=c.get_name(), font=("Poppins", 14, "bold"), text_color="#333").pack(anchor="w", padx=10, pady=(10,2))
+            
+            # Lecturer
+            ctk.CTkLabel(card, text=f"Lecturer: {c.get_lecturer()}", font=("Poppins", 11), text_color="#555").pack(anchor="w", padx=10)
+            
+            # Assignment count
+            ctk.CTkLabel(card, text=f"{len(c.get_assignments())} assignments", font=("Poppins", 11), text_color="#666").pack(anchor="w", padx=10, pady=(6,4))
+            
+            # Progress percentage and bar
+            progress = self.data.get_course_progress(c.get_name())
+            ctk.CTkLabel(card, text=f"{progress}% complete", font=("Poppins", 10, "bold"), text_color="#444").pack(anchor="w", padx=10, pady=(4,2))
+            
+            # Progress bar
+            pbar = ctk.CTkProgressBar(card, height=8, progress_color="#7DD3A0")
+            pbar.set(progress / 100)
+            pbar.pack(fill="x", padx=10, pady=(2,10))
+
+    def _render_assignments(self, filtered=None):
+        title = ctk.CTkLabel(self.assigns_frame, text="Assignments (Sorted by Deadline)", font=("Poppins", 18, "bold"), text_color="#333")
+        title.pack(anchor="w", padx=6, pady=(6,4))
+        
+        # Get items - sort by deadline if not filtered
+        if filtered is not None:
+            items = sorted(filtered, key=lambda a: a.get_deadline())
+        else:
+            items = self.data.get_sorted_assignments('deadline')
+        
+        if not items:
+            ctk.CTkLabel(self.assigns_frame, text="🌼 No assignments yet", font=("Poppins", 14), text_color="#888").pack(pady=30)
+            return
+        
+        colors = ["#F8EFFF", "#E9FFF7", "#EAF1FF", "#FFF1F7"]
+        for i, a in enumerate(items):
+            card = ctk.CTkFrame(
+                self.assigns_frame, 
+                fg_color=colors[i % len(colors)], 
+                corner_radius=12, 
+                width=320, 
+                height=380
+            )
+            card.pack(side="left", padx=12, pady=8)
+            card.pack_propagate(False)
+            
+            # Header frame for title and status badge
+            header_frame = ctk.CTkFrame(card, fg_color="transparent")
+            header_frame.pack(fill="x", padx=12, pady=(10,2))
+            
+            # Status badge
+            status = a.get_status()
+            if status == "Done":
+                badge_color = "#4CAF50"
+                badge_text = "Done"
+            elif status == "In Progress":
+                badge_color = "#2196F3"
+                badge_text = "In Progress"
+            else:
+                badge_color = "#9E9E9E"
+                badge_text = "Not Started"
+            
+            status_badge = ctk.CTkLabel(
+                header_frame,
+                text=badge_text,
+                font=("Poppins", 9, "bold"),
+                text_color="#FFFFFF",
+                fg_color=badge_color,
+                corner_radius=4,
+                padx=8,
+                pady=2
+            )
+            status_badge.pack(side="right")
+            
+            # Title
+            ctk.CTkLabel(
+                card, 
+                text=a.get_title(), 
+                font=("Poppins", 14, "bold"), 
+                text_color="#333"
+            ).pack(anchor="w", padx=12, pady=(4,2))
+            
+            # Course & Kind
+            ctk.CTkLabel(
+                card, 
+                text=f"{a.get_course()} • {a.get_kind()}", 
+                font=("Poppins", 11), 
+                text_color="#555"
+            ).pack(anchor="w", padx=12)
+            
+            # Deadline
+            deadline_color = "#CC0000" if a.is_overdue() else "#666"
+            ctk.CTkLabel(
+                card, 
+                text=a.days_left(), 
+                font=("Poppins", 10, "italic"), 
+                text_color=deadline_color
+            ).pack(anchor="w", padx=12, pady=(4,0))
+            
+            # Difficulty dots
+            dframe = ctk.CTkFrame(card, fg_color="transparent")
+            dframe.pack(anchor="w", padx=12, pady=(6,0))
+            for n in range(5):
+                col = "#9F8BFF" if n < a.get_difficulty() else "#D6D6D6"
+                ctk.CTkLabel(
+                    dframe, 
+                    text="●", 
+                    text_color=col, 
+                    font=("Poppins", 12)
+                ).pack(side="left", padx=2)
+            
+            # Progress label
+            ctk.CTkLabel(
+                card, 
+                text=f"Progress: {a.get_progress()}%", 
+                font=("Poppins", 11), 
+                text_color="#222"
+            ).pack(anchor="w", padx=12, pady=(8,0))
+            
+            # Progress bar
+            pbar = ctk.CTkProgressBar(card, height=10, progress_color="#9F8BFF")
+            pbar.set(a.get_progress() / 100)
+            pbar.pack(fill="x", padx=12, pady=(4,8))
+            
+            # Controls - Baris 1: Input dan Set
+            ctrl1 = ctk.CTkFrame(card, fg_color="transparent")
+            ctrl1.pack(fill="x", padx=12, pady=(4,0))
+            
+            var = ctk.StringVar()
+            entry = ctk.CTkEntry(
+                ctrl1, 
+                width=70, 
+                height=28,
+                textvariable=var,
+                fg_color="#FFFFFF",
+                text_color="#000000",
+                border_color="#CCCCCC",
+                border_width=1
+            )
+            entry.pack(side="left", padx=2)
+            entry.configure(placeholder_text="0-100")
+            
+            ctk.CTkButton(
+                ctrl1, 
+                text="Set", 
+                width=55, 
+                height=28,
+                fg_color="#8B7DD1",
+                hover_color="#7367BB",
+                command=lambda aid=a.get_id(), v=var: self._handle_set(aid, v)
+            ).pack(side="left", padx=2)
+            
+            ctk.CTkButton(
+                ctrl1, 
+                text="+10", 
+                width=50, 
+                height=28,
+                fg_color="#A8C5E6",
+                hover_color="#92B3D6",
+                text_color="#222222",
+                command=lambda aid=a.get_id(): self._handle_add(aid, 10)
+            ).pack(side="left", padx=2)
+            
+            ctk.CTkButton(
+                ctrl1, 
+                text="+25", 
+                width=50, 
+                height=28,
+                fg_color="#A8C5E6",
+                hover_color="#92B3D6",
+                text_color="#222222",
+                command=lambda aid=a.get_id(): self._handle_add(aid, 25)
+            ).pack(side="left", padx=2)
+            
+            # Controls - Baris 2: Done dan Remove
+            ctrl2 = ctk.CTkFrame(card, fg_color="transparent")
+            ctrl2.pack(fill="x", padx=12, pady=(6,10))
+            
+            ctk.CTkButton(
+                ctrl2, 
+                text="✓ Done", 
+                width=140, 
+                height=32,
+                fg_color="#90EE90",
+                hover_color="#7ED97E",
+                text_color="#1A5F1A",
+                font=("Poppins", 11, "bold"),
+                command=lambda aid=a.get_id(): self._handle_done(aid)
+            ).pack(side="left", padx=(0, 6))
+            
+            ctk.CTkButton(
+                ctrl2, 
+                text="🗑 Remove", 
+                width=140, 
+                height=32,
+                fg_color="#FFB3B3",
+                hover_color="#FF9999",
+                text_color="#8B0000",
+                font=("Poppins", 11, "bold"),
+                command=lambda aid=a.get_id(): self._handle_remove(aid)
+            ).pack(side="left", padx=(6, 0))
+
+            # Controls - Baris 3: Add Note button
+            ctk.CTkButton(
+                card, 
+                text="📝 Add Note", 
+                width=290, 
+                height=28,
+                fg_color="#FFF4CC",
+                hover_color="#FFE699",
+                text_color="#664D00",
+                font=("Poppins", 10, "bold"),
+                command=lambda aid=a.get_id(): self.popup_add_note(aid)
+            ).pack(fill="x", padx=12, pady=(6,4))
+
+            # Display notes count if any
+            notes = a.get_notes()
+            if notes:
+                ctk.CTkLabel(
+                    card,
+                    text=f"💬 {len(notes)} note(s)",
+                    font=("Poppins", 9),
+                    text_color="#666"
+                ).pack(anchor="w", padx=12, pady=(2,8))
+
+    def _render_activities(self):
+        ctk.CTkLabel(
+            self.activities_frame, 
+            text="Activity Log", 
+            font=("Poppins", 16, "bold"), 
+            text_color="#333"
+        ).pack(anchor="w", padx=6, pady=(6,4))
+        
+        if not self.data.activities:
+            ctk.CTkLabel(
+                self.activities_frame, 
+                text="✨ No activities yet", 
+                font=("Poppins", 13), 
+                text_color="#888"
+            ).pack(pady=10)
+            return
+        
+        # Show only recent activities (limit to 20)
+        for a in self.data.activities[:20]:
+            # Color code by category
+            category_colors = {
+                'course': '#F3E9FF',
+                'assignment': '#E6FFF7',
+                'progress': '#E8F0FF',
+                'error': '#FFE5E5',
+                'system': '#FFF5E8',
+                'export': '#F0FFE8',
+                'note': '#FFF4CC',
+                'general': '#FBFBFB'
+            }
+            bg_color = category_colors.get(a.get_category(), '#FBFBFB')
+            
+            row = ctk.CTkFrame(self.activities_frame, fg_color=bg_color, corner_radius=8)
+            row.pack(fill="x", padx=6, pady=6)
+            ctk.CTkLabel(
+                row, 
+                text=a.summary(), 
+                font=("Poppins", 11), 
+                text_color="#444"
+            ).pack(anchor="w", padx=10, pady=8)
+
+    def _handle_set(self, aid, var):
+        try:
+            v = int(var.get())
+            self.data.update_progress(aid, v)
+            self.refresh_ui()
+        except (ValueError, InvalidProgressError) as e:
+            self._show_info("Error", str(e))
+
+    def _handle_add(self, aid, val):
+        try:
+            for a in self.data.assignments:
+                if a.get_id() == aid:
+                    newp = a.get_progress() + val
+                    self.data.update_progress(aid, newp)
+                    break
+            self.refresh_ui()
+        except InvalidProgressError as e:
+            self._show_info("Error", str(e))
+
+    def _handle_done(self, aid):
+        self.data.set_status(aid, "Done")
+        self.refresh_ui()
+
+    def _handle_remove(self, aid):
+        self.data.remove_assignment(aid)
+        self.refresh_ui()
+
+    def _on_search(self):
+        q = self.search_var.get().strip().lower()
+        if not q:
+            self.refresh_ui()
+            return
+        filtered = [a for a in self.data.assignments if q in a.get_title().lower() or q in a.get_course().lower()]
+        self._clear_frame(self.assigns_frame)
+        self._render_assignments(filtered)
+
+    def _on_clear_search(self):
+        self.search_var.set("")
+        self.refresh_ui()
+
+    def popup_add_course(self):
+        w = ctk.CTkToplevel(self)
+        w.title("Add Course")
+        w.geometry("380x300")
+        w.transient(self)
+        w.grab_set()
+        
+        ctk.CTkLabel(
+            w, 
+            text="Add New Course", 
+            font=("Poppins", 20, "bold"),
+            text_color="#333333"
+        ).pack(pady=(20, 10))
+        
+        ctk.CTkLabel(
+            w,
+            text="Course Name:",
+            font=("Poppins", 11),
+            text_color="#555555",
+            anchor="w"
+        ).pack(anchor="w", padx=30, pady=(10, 2))
+        
+        name = ctk.StringVar()
+        name_entry = ctk.CTkEntry(
+            w, 
+            textvariable=name,
+            height=40,
+            fg_color="#FFFFFF",
+            text_color="#000000",
+            border_color="#CCCCCC",
+            border_width=2
+        )
+        name_entry.pack(padx=30, pady=(0, 5), fill="x")
+        name_entry.configure(placeholder_text="e.g., Web Programming")
+        
+        ctk.CTkLabel(
+            w,
+            text="Lecturer Name:",
+            font=("Poppins", 11),
+            text_color="#555555",
+            anchor="w"
+        ).pack(anchor="w", padx=30, pady=(10, 2))
+        
+        lec = ctk.StringVar()
+        lec_entry = ctk.CTkEntry(
+            w, 
+            textvariable=lec,
+            height=40,
+            fg_color="#FFFFFF",
+            text_color="#000000",
+            border_color="#CCCCCC",
+            border_width=2
+        )
+        lec_entry.pack(padx=30, pady=(0, 10), fill="x")
+        lec_entry.configure(placeholder_text="e.g., Dr. Smith")
+        
+        def save():
+            n = name.get().strip()
+            l = lec.get().strip()
+            if n:
+                self.data.add_course(n, l or "-")
+                self.refresh_ui()
+                w.destroy()
+        
+        ctk.CTkButton(
+            w, 
+            text="Add Course", 
+            fg_color="#FFDDEB",
+            hover_color="#FFB3D6",
+            text_color="#333333",
+            font=("Poppins", 12, "bold"),
+            height=40,
+            command=save
+        ).pack(padx=30, pady=15, fill="x")
+
+    def popup_add_assignment(self):
+        if not self.data.courses:
+            self._show_info("Info", "⚠️ Add a course first!")
+            return
+        
+        w = ctk.CTkToplevel(self)
+        w.title("Add Assignment")
+        w.geometry("450x640")
+        w.transient(self)
+        w.grab_set()
+        
+        ctk.CTkLabel(
+            w, 
+            text="Add New Assignment", 
+            font=("Poppins", 20, "bold"),
+            text_color="#333333"
+        ).pack(pady=(20, 15))
+        
+        # Course selection
+        ctk.CTkLabel(
+            w,
+            text="Select Course:",
+            font=("Poppins", 11),
+            text_color="#555555"
+        ).pack(anchor="w", padx=30, pady=(5, 2))
+        
+        course_names = [c.get_name() for c in self.data.courses]
+        course_menu = ctk.CTkOptionMenu(
+            w, 
+            values=course_names,
+            fg_color="#F5F5F5",
+            button_color="#DDDDDD",
+            button_hover_color="#CCCCCC",
+            text_color="#000000",
+            height=40
+        )
+        course_menu.set(course_names[0])
+        course_menu.pack(padx=30, pady=(0, 10), fill="x")
+        
+        # Title
+        ctk.CTkLabel(
+            w,
+            text="Assignment Title:",
+            font=("Poppins", 11),
+            text_color="#555555",
+            anchor="w"
+        ).pack(anchor="w", padx=30, pady=(5, 2))
+        
+        title = ctk.StringVar()
+        title_entry = ctk.CTkEntry(
+            w, 
+            textvariable=title,
+            height=40,
+            fg_color="#FFFFFF",
+            text_color="#000000",
+            border_color="#CCCCCC",
+            border_width=2
+        )
+        title_entry.pack(padx=30, pady=(0, 5), fill="x")
+        title_entry.configure(placeholder_text="e.g., Final Project")
+        
+        # Deadline
+        deadline_frame = ctk.CTkFrame(w, fg_color="transparent")
+        deadline_frame.pack(fill="x", padx=30, pady=(5, 5))
+        
+        ctk.CTkLabel(
+            deadline_frame,
+            text="Deadline:",
+            font=("Poppins", 11),
+            text_color="#555555",
+            anchor="w"
+        ).pack(anchor="w")
+        
+        info_box = ctk.CTkFrame(deadline_frame, fg_color="#E8F4FF", corner_radius=8)
+        info_box.pack(fill="x", pady=(2, 5))
+        
+        info_text = """📅 Format Input:
+• Tanggal lengkap: 2025-12-31 atau 2025/12/31
+• Dari hari ini: +7d (7 hari dari sekarang)
+• Contoh: 2025-01-15 atau +14d"""
+        
+        ctk.CTkLabel(
+            info_box,
+            text=info_text,
+            font=("Poppins", 9),
+            text_color="#2C5F8D",
+            justify="left",
+            anchor="w"
+        ).pack(anchor="w", padx=10, pady=8)
+        
+        ddl = ctk.StringVar()
+        ddl_entry = ctk.CTkEntry(
+            deadline_frame, 
+            textvariable=ddl,
+            height=40,
+            fg_color="#FFFFFF",
+            text_color="#000000",
+            border_color="#CCCCCC",
+            border_width=2
+        )
+        ddl_entry.pack(fill="x")
+        ddl_entry.configure(placeholder_text="e.g., 2025-12-31 or +7d")
+        
+        # Type/Kind
+        ctk.CTkLabel(
+            w,
+            text="Type:",
+            font=("Poppins", 11),
+            text_color="#555555",
+            anchor="w"
+        ).pack(anchor="w", padx=30, pady=(5, 2))
+        
+        kind = ctk.StringVar()
+        kind_entry = ctk.CTkEntry(
+            w, 
+            textvariable=kind,
+            height=40,
+            fg_color="#FFFFFF",
+            text_color="#000000",
+            border_color="#CCCCCC",
+            border_width=2
+        )
+        kind_entry.pack(padx=30, pady=(0, 5), fill="x")
+        kind_entry.configure(placeholder_text="Project/Homework/Quiz")
+        
+        # Difficulty
+        ctk.CTkLabel(
+            w,
+            text="Difficulty (1-5):",
+            font=("Poppins", 11),
+            text_color="#555555"
+        ).pack(anchor="w", padx=30, pady=(10, 2))
+        
+        diff_menu = ctk.CTkOptionMenu(
+            w, 
+            values=["1", "2", "3", "4", "5"],
+            fg_color="#F5F5F5",
+            button_color="#DDDDDD",
+            button_hover_color="#CCCCCC",
+            text_color="#000000",
+            height=40
+        )
+        diff_menu.set("2")
+        diff_menu.pack(padx=30, pady=(0, 15), fill="x")
+        
+        def save():
+            t = title.get().strip()
+            if not t:
+                return
+            c = course_menu.get()
+            dtext = ddl.get().strip()
+            dd = self._parse_deadline(dtext) or (datetime.now() + timedelta(days=7))
+            k = kind.get().strip() or "General"
+            try:
+                diff = int(diff_menu.get())
+                self.data.add_assignment(t, c, dd, k, diff)
+                self.refresh_ui()
+                w.destroy()
+            except (InvalidDifficultyError, InvalidProgressError) as e:
+                self._show_info("Error", str(e))
+        
+        ctk.CTkButton(
+            w, 
+            text="Add Assignment", 
+            fg_color="#E6FFF2",
+            hover_color="#B3FFE0",
+            text_color="#333333",
+            font=("Poppins", 12, "bold"),
+            height=40,
+            command=save
+        ).pack(padx=30, pady=15, fill="x")
+
+    def popup_add_activity(self):
+        w = ctk.CTkToplevel(self)
+        w.title("Add Activity")
+        w.geometry("420x260")
+        w.grab_set()
+        
+        ctk.CTkLabel(
+            w, 
+            text="Add Activity Log", 
+            font=("Poppins", 20, "bold"),
+            text_color="#333333"
+        ).pack(pady=(20, 10))
+        
+        ctk.CTkLabel(
+            w,
+            text="Activity Description:",
+            font=("Poppins", 11),
+            text_color="#555555",
+            anchor="w"
+        ).pack(anchor="w", padx=30, pady=(10, 2))
+        
+        var_text = ctk.StringVar()
+        activity_entry = ctk.CTkEntry(
+            w, 
+            textvariable=var_text,
+            height=40,
+            fg_color="#FFFFFF",
+            text_color="#000000",
+            border_color="#CCCCCC",
+            border_width=2
+        )
+        activity_entry.pack(pady=(0, 10), padx=30, fill="x")
+        activity_entry.configure(placeholder_text="e.g., Started reading chapter 5")
+        
+        def save():
+            s = var_text.get().strip()
+            if s:
+                self.data.add_activity(s, "general")
+                self.refresh_ui()
+                w.destroy()
+        
+        ctk.CTkButton(
+            w, 
+            text="Add Activity", 
+            fg_color="#FFEFD6",
+            hover_color="#FFD9A3",
+            text_color="#333333",
+            font=("Poppins", 12, "bold"),
+            height=40,
+            command=save
+        ).pack(padx=30, pady=15, fill="x")
+
+    def popup_add_note(self, assignment_id):
+        """Popup untuk menambah note ke assignment"""
+        # Cari assignment
+        assignment = None
+        for a in self.data.assignments:
+            if a.get_id() == assignment_id:
+                assignment = a
+                break
+        
+        if not assignment:
+            return
+        
+        w = ctk.CTkToplevel(self)
+        w.title("Add Note")
+        w.geometry("500x600")
+        w.transient(self)
+        w.grab_set()
+        
+        # Title
+        ctk.CTkLabel(
+            w, 
+            text=f"Add Note to: {assignment.get_title()}", 
+            font=("Poppins", 18, "bold"),
+            text_color="#333333",
+            wraplength=450
+        ).pack(pady=(20, 15))
+        
+        # Existing notes display
+        notes_frame = ctk.CTkScrollableFrame(
+            w, 
+            fg_color="#F9F9F9",
+            height=200
+        )
+        notes_frame.pack(fill="both", padx=20, pady=(0, 10), expand=True)
+        
+        ctk.CTkLabel(
+            notes_frame,
+            text="📌 Existing Notes:",
+            font=("Poppins", 12, "bold"),
+            text_color="#444"
+        ).pack(anchor="w", padx=10, pady=(5, 5))
+        
+        existing_notes = assignment.get_notes()
+        if existing_notes:
+            for idx, note in enumerate(existing_notes, 1):
+                note_card = ctk.CTkFrame(notes_frame, fg_color="#FFFFFF", corner_radius=8)
+                note_card.pack(fill="x", padx=10, pady=5)
+                
+                # Priority indicator
+                priority = note.get('priority', 1)
+                priority_colors = {1: "🟢", 2: "🟡", 3: "🔴"}
+                priority_icon = priority_colors.get(priority, "⚪")
+                
+                # Timestamp
+                timestamp = note.get('timestamp', '')
+                if timestamp:
+                    try:
+                        dt = datetime.fromisoformat(timestamp)
+                        time_str = dt.strftime("%Y-%m-%d %H:%M")
+                    except:
+                        time_str = timestamp
+                else:
+                    time_str = "Unknown"
+                
+                ctk.CTkLabel(
+                    note_card,
+                    text=f"{priority_icon} Note #{idx} - {time_str}",
+                    font=("Poppins", 9),
+                    text_color="#666"
+                ).pack(anchor="w", padx=10, pady=(5, 2))
+                
+                ctk.CTkLabel(
+                    note_card,
+                    text=note.get('text', ''),
+                    font=("Poppins", 11),
+                    text_color="#222",
+                    wraplength=420,
+                    justify="left"
+                ).pack(anchor="w", padx=10, pady=(2, 8))
+        else:
+            ctk.CTkLabel(
+                notes_frame,
+                text="No notes yet for this assignment.",
+                font=("Poppins", 10, "italic"),
+                text_color="#888"
+            ).pack(pady=20)
+        
+        # New note section
+        ctk.CTkLabel(
+            w,
+            text="✍️ New Note:",
+            font=("Poppins", 12, "bold"),
+            text_color="#444"
+        ).pack(anchor="w", padx=20, pady=(10, 5))
+        
+        # Note text input
+        note_text = ctk.CTkTextbox(
+            w,
+            height=80,
+            fg_color="#FFFFFF",
+            text_color="#000000",
+            border_color="#CCCCCC",
+            border_width=2
+        )
+        note_text.pack(padx=20, pady=(0, 10), fill="x")
+        
+        # Priority selection
+        priority_frame = ctk.CTkFrame(w, fg_color="transparent")
+        priority_frame.pack(fill="x", padx=20, pady=(0, 15))
+        
+        ctk.CTkLabel(
+            priority_frame,
+            text="Priority:",
+            font=("Poppins", 11),
+            text_color="#555"
+        ).pack(side="left", padx=(0, 10))
+        
+        priority_var = ctk.StringVar(value="1")
+        
+        ctk.CTkRadioButton(
+            priority_frame,
+            text="🟢 Low",
+            variable=priority_var,
+            value="1",
+            font=("Poppins", 10)
+        ).pack(side="left", padx=5)
+        
+        ctk.CTkRadioButton(
+            priority_frame,
+            text="🟡 Medium",
+            variable=priority_var,
+            value="2",
+            font=("Poppins", 10)
+        ).pack(side="left", padx=5)
+        
+        ctk.CTkRadioButton(
+            priority_frame,
+            text="🔴 High",
+            variable=priority_var,
+            value="3",
+            font=("Poppins", 10)
+        ).pack(side="left", padx=5)
+        
+        def save_note():
+            text = note_text.get("1.0", "end-1c").strip()
+            if text:
+                priority = int(priority_var.get())
+                assignment.add_note(text, priority)
+                self.data.add_activity(
+                    f"Added note to '{assignment.get_title()}'", 
+                    "note"
+                )
+                self.refresh_ui()
+                w.destroy()
+        
+        # Save button
+        ctk.CTkButton(
+            w, 
+            text="💾 Save Note", 
+            fg_color="#B3E5FC",
+            hover_color="#81D4FA",
+            text_color="#01579B",
+            font=("Poppins", 12, "bold"),
+            height=40,
+            command=save_note
+        ).pack(padx=20, pady=(0, 15), fill="x")
+
+    def _parse_deadline(self, text):
+        t = text.strip()
+        if not t:
+            return None
+        if t.startswith("+") and t.endswith("d"):
+            try:
+                days = int(t[1:-1])
+                return datetime.now() + timedelta(days=days)
+            except:
+                return None
+        for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%Y-%m-%d %H:%M"):
+            try:
+                return datetime.strptime(t, fmt)
+            except:
+                pass
+        return None
+
+
+if __name__ == "__main__":
+    app = StudyBloomApp()
+    app.mainloop()
